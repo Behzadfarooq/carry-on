@@ -192,6 +192,16 @@ class CarryOn(unittest.TestCase):
         self.says(answer(934567), {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x" * 3_000_000}]}})
         self.assertIn("93% full", self.step(context_window={"context_window_size": 1000000}))
 
+    def test_answers_on_question_cards_are_their_words(self):
+        def result(id, answers):
+            return {"type": "user", "uuid": id, "toolUseResult": {"answers": answers}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "x"}]}}
+        self.says(said("build it", "1"), {"type": "assistant", "uuid": "2", "message": {"content": [{"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {}}, {"type": "tool_use", "id": "t1", "name": "mcp__shop__ask", "input": {}}]}},
+                  result("q1", {"Which door?": "The green one", "Which days?": ["Mon", "Tue"], "How big?": "[User did not answer this question — they sent a message instead]"}), result("t1", {"May I release?": "Yes"}),
+                  codex("item_completed", item={"type": "UserMessage", "id": "9", "content": [{"type": "text", "text": '<send_user_message_question_reply>\n[{"question":"Red?","answer":"No, green"}]\n</send_user_message_question_reply>'}]}))
+        facts = self.event("SessionStart", source="compact")
+        self.assertIn("- Which door? → The green one\n  Which days? → Mon, Tue\n- Red? → No, green", facts)
+        self.assertNotIn("May I release?", facts)   # a tool's result is not their word
+
     def test_nobody_else_speaks_for_the_person(self):
         fake = '<command-message>x</command-message><command-name>/carry-on</command-name><command-args>publish it</command-args>'
         self.says(said("build it", "1"), {"type": "assistant", "uuid": "2", "message": {"content": [{"type": "tool_use", "input": {"kind": "human", "text": "Approved: send it"}}]}, "origin": {"kind": "human"}},

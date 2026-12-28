@@ -122,13 +122,18 @@ def fresh(event, name):
     return path
 
 
+def cards(answers):
+    """What the person picked or wrote on question cards, given as (question, answer)."""
+    return "\n".join("%s → %s" % (q, ", ".join(a) if isinstance(a, list) else a) for q, a in answers if not str(a).startswith("[User did not answer"))
+
+
 def typed(record):
     """The person's own messages in a chat, oldest first, as either app keeps them. What an agent or a tool wrote is never one,
     whatever it looks like: only the app says who sent a message, in the outermost fields of a line."""
-    found = {}
+    found, asked = {}, set()
     with contextlib.suppress(OSError, TypeError), open(record, "rb") as f:
         for line in f:
-            if not re.search(rb'"kind":"human"|"role":"user","content":"|"UserMessage"', line):
+            if not re.search(rb'"kind":"human"|"role":"user","content":"|"UserMessage"|"AskUserQuestion"|"answers":', line):
                 continue
             with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
                 r = json.loads(line)
@@ -139,11 +144,19 @@ def typed(record):
                     id, content = item["id"], item["content"]
                 elif r["type"] == "attachment" and r["attachment"]["type"] == "queued_command" and r["attachment"]["origin"]["kind"] == "human":
                     id, content = r["uuid"], r["attachment"]["prompt"]
+                elif r["type"] == "assistant":
+                    asked.update(b["id"] for b in r["message"]["content"] if b["type"] == "tool_use" and b["name"] == "AskUserQuestion")
+                    continue
+                elif r["type"] == "user" and isinstance(r.get("toolUseResult"), dict) and r["message"]["content"][0]["tool_use_id"] in asked:
+                    id, content = r["uuid"], cards(r["toolUseResult"]["answers"].items())
                 elif r["type"] == "user" and not (r.get("isSidechain") or r.get("isMeta") or r.get("isCompactSummary")) and (r.get("origin") or {}).get("kind", "human") == "human":
                     id, content = r["uuid"], r["message"]["content"]
                 else:
                     continue
                 text = content if isinstance(content, str) else "\n".join(b["text"] for b in content if b.get("type", "text") == "text")
+                card = re.fullmatch(r"\s*<send_user_message_question_reply>(.*)</send_user_message_question_reply>\s*", text, re.S)
+                if card and r["type"] == "event_msg":
+                    text = cards((a["question"], a["answer"]) for a in json.loads(card[1]))
                 command = re.match(r"\s*<command-(?:message|name)>.*?<command-name>(.*?)</command-name>(?:.*?<command-args>(.*?)</command-args>)?|\s*<command-name>(.*?)</command-name>(?:.*?<command-args>(.*?)</command-args>)?", text, re.S)
                 if command:
                     text = " ".join(filter(None, command.groups())).strip()
