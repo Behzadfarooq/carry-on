@@ -20,7 +20,7 @@ A hook in both apps, no network and no model of its own:
 
 | When | What happens |
 |---|---|
-| after a tool call | Is the chat 93% full? Then the agent writes the handoff now. Earlier where the app compacts earlier (Claude Code with 200,000 tokens, Codex). |
+| after a tool call | Is the chat 93% full? Then the agent writes the handoff now. In a smaller chat it needs more room before the app compacts: at 71% of 200,000 tokens in Claude Code, at 85% in Codex. |
 | after a compaction | The agent gets the handoff, the list, your words and `git status`. |
 | it wants to stop | During a run: not while the list has open lines. It may wait for a background job, whose result wakes it up. If it wants to stop four times in a row without having done anything, or twelve times without a change in the list, it may, instead of going round in circles. |
 | it wants to ask | During a run: it is sent to the sources instead. |

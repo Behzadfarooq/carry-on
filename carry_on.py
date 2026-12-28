@@ -17,7 +17,8 @@ HOME = os.path.expanduser("~/.carry-on")
 CLAUDE = os.path.expanduser("~/.claude/settings.json")
 CODEX_HOME = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
 FULL = 0.93          # how full a chat is when its handoff is due
-ROOM = 15_000        # tokens the handoff needs before the app compacts by itself, which can be earlier than that
+ROOM = 25_000        # tokens the handoff and one more step need before the app compacts by itself, which can be earlier than that
+STEP = 30_000        # tokens one step brings in at most; a picture is written down much longer than it counts
 AGAIN = 8_000        # tokens after which it is asked once more for a handoff it did not write
 IDLE = 3             # times in a row the agent may want to stop without having done anything
 STUCK = 12           # the same with work in between, but no change in its list
@@ -166,39 +167,48 @@ def typed(record):
     return list(found.values())
 
 
+def last_count(written, event, since):
+    """The newest count of tokens in a piece of a record: how many the chat holds, how many it can hold, at how many the app
+    compacts it, and how much was written after that count. Nothing if there is none."""
+    after = 0
+    for line in reversed(written.split(b"\n")):
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            if b'"token_count"' in line[:400]:
+                r = json.loads(line)
+                holds, window = r["payload"]["info"]["last_token_usage"]["total_tokens"], r["payload"]["info"]["model_context_window"]
+                compacts = 0.945 * window
+            elif b'"type":"assistant"' in line and b'"usage"' in line:
+                r = json.loads(line)
+                u = r["message"]["usage"]
+                holds = 0 if r.get("isSidechain") else u["input_tokens"] + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("output_tokens", 0)
+                window = (event.get("context_window") or {}).get("context_window_size") or (1_000_000 if holds > 200_000 else 200_000)
+                compacts = window - 33_000
+            else:
+                holds = 0
+            if holds and r.get("timestamp", "9") > since:   # after a compaction the app writes some older messages down again
+                return holds, window, compacts, after
+        after += len(line) + 1
+    return None
+
+
 def fullness(event, kept):
-    """How many tokens the chat holds, how many it can hold, and at how many the app compacts it: from what was written since the last look."""
+    """The same for the whole chat, from what was written since the last look. The app counts only with each answer, so what
+    came in after it is estimated, at four letters a token."""
     path = event.get("transcript_path") or ""
     size = os.path.getsize(path) if os.path.exists(path) else 0
-    start, step = kept.get("at", -1), 1_000_000
+    reach = 1_000_000 if "at" not in kept else size - kept["at"]
     while size:
         with open(path, "rb") as f:
-            f.seek(start if start >= 0 else max(0, size - step))
-            lines = f.read(size - f.tell()).split(b"\n")
-        for line in reversed(lines):
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                if b'"token_count"' in line[:400]:
-                    r = json.loads(line)
-                    holds, window = r["payload"]["info"]["last_token_usage"]["total_tokens"], r["payload"]["info"]["model_context_window"]
-                    compacts = 0.945 * window
-                elif b'"type":"assistant"' in line and b'"usage"' in line:
-                    r = json.loads(line)
-                    u = r["message"]["usage"]
-                    holds = u["input_tokens"] + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("output_tokens", 0)
-                    if r.get("isSidechain") or not holds:
-                        continue
-                    window = (event.get("context_window") or {}).get("context_window_size") or (1_000_000 if holds > 200_000 else 200_000)
-                    compacts = window - 33_000
-                else:
-                    continue
-                if r.get("timestamp", "9") > kept.get("since", ""):   # after a compaction the app writes some older messages down again
-                    kept.update(at=size, holds=[holds, window, compacts])
-                    return kept["holds"]
-        if start >= 0 or step >= size or step > 60_000_000:
+            f.seek(max(0, size - reach))
+            found = last_count(f.read(size - f.tell()), event, kept.get("since", ""))
+        if found:
+            kept.update(holds=found[:3], counted=size - found[3])
+        if found or "at" in kept or reach >= min(size, 60_000_000):
             break
-        step *= 4   # one tool's result can be longer than that
+        reach *= 4   # one tool's result can be longer than that
     kept["at"] = size
-    return kept.get("holds") or [0, 1_000_000, 1_000_000]
+    holds, window, compacts = kept.get("holds") or (0, 1_000_000, 1_000_000)
+    return holds + min(STEP, (size - kept.get("counted", size)) // 4), window, compacts
 
 
 def due(event, kept):

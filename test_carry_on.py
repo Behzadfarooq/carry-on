@@ -190,7 +190,7 @@ class CarryOn(unittest.TestCase):
 
     def test_a_huge_result_does_not_hide_how_full_it_is(self):
         self.says(answer(934567), {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x" * 3_000_000}]}})
-        self.assertIn("93% full", self.step(context_window={"context_window_size": 1000000}))
+        self.assertIn("96% full", self.step(context_window={"context_window_size": 1000000}))
 
     def test_answers_on_question_cards_are_their_words(self):
         def result(id, answers):
@@ -215,12 +215,21 @@ class CarryOn(unittest.TestCase):
         self.assertIn("- <b>bold</b> stays", facts)
 
     def test_the_handoff_comes_before_the_app_compacts(self):
-        self.says(answer(151000))
+        self.says(answer(141000))
         self.assertEqual(self.step(context_window={"context_window_size": 200000}), "")
-        self.says(answer(152500))   # Claude Code compacts this size at 167,000
-        self.assertIn("76% full", self.step(context_window={"context_window_size": 200000}))
-        self.says(codex("token_count", info={"last_token_usage": {"total_tokens": 229500}, "model_context_window": 258400}))   # Codex at 244,000
-        self.assertIn("88% full", self.step(chat="c3"))
+        self.says(answer(142500))   # Claude Code compacts this size at 167,000
+        self.assertIn("71% full", self.step(context_window={"context_window_size": 200000}))
+        self.says(codex("token_count", info={"last_token_usage": {"total_tokens": 219500}, "model_context_window": 258400}))   # Codex at 244,000
+        self.assertIn("84% full", self.step(chat="c3"))
+
+    def test_what_just_came_in_counts(self):
+        small = {"context_window": {"context_window_size": 200000}}
+        self.says(answer(130000))
+        self.assertEqual(self.step(**small), "")
+        self.says({"type": "user", "message": {"content": [{"type": "tool_result", "content": "word " * 12000}]}})   # a file it just read; the app says how much that was only with its next answer
+        self.assertIn("% full", self.step(**small))
+        self.says(answer(100000), {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x" * 5_000_000}]}})   # a picture is long to write down and short to read
+        self.assertEqual(self.step(chat="c2", **small), "")
 
     def test_after_a_compaction_it_has_the_facts(self):
         shop = os.path.join(self.home, "shop")
