@@ -1,18 +1,38 @@
-# carry-on
+# Carry On
 
-A skill for Claude Code and Codex, for the work you hand over before you go to sleep. In the morning it often stands where it stood five minutes after you left, because the agent had a question, or thought it was done. Or it was compacted, and went on with details that were never true.
+Give your agent a task list. Carry On helps it work through questions, save a handoff before the chat fills up, and resume with the details it needs.
 
+Carry On uses your existing plan. It saves notes locally and leaves permissions to you.
+
+## Install
+
+On macOS or Linux, paste the line for your app into Terminal. Use both lines if you use both apps. You need Python 3.9+, Git and the current CLI for each app you choose.
+
+**Claude Code**
+
+```sh
+claude plugin install carry-on --marketplace Behzadfarooq/carry-on
 ```
-/carry-on finish the import, add the tests, and clean up the old branches
+
+**Codex**
+
+```sh
+codex plugin marketplace add Behzadfarooq/carry-on && codex plugin add carry-on@carry-on && codex
 ```
 
-**It does not stop for a question.** It looks for the answer where you would send it: in what you said, in the project's rules and notes, in how the code already does it, in the official documentation, in how well-kept projects solve it. It decides, and writes down what it chose, where that comes from, and how to undo it.
+Codex asks for approval at startup. If only Carry On’s four commands are pending, choose **Trust all and continue**. If anything else is listed, choose **Review hooks** and approve only what you recognize. Updates can require another review.
 
-**It does not stop too early.** It keeps a list of everything you asked for and goes on while a line is open. When every line is closed, it gets your own words back and compares before it may finish.
+## Try it
 
-**It does not decide what is yours.** A release, a merge into the main branch, a deletion, a message, money, permissions: these wait for the morning with its suggestion beside them, unless you allowed them when you left.
+In a new chat, say **“Use Carry On to finish the import and run its tests.”** You can also type `/carry-on` in Claude Code or select Carry On from the `$` menu in Codex and add your task. The agent starts by making a task list. Automatic handoffs also work outside a run.
 
-**It remembers after a compaction,** in every chat, day and night. At 93% full it writes its own handoff while it still knows everything. After the compaction it gets that back, together with your own messages (a long one with its middle cut, and it says so) and the state of the code. You need no handoff by hand any more.
+**It looks for answers.** It checks your instructions, project rules, notes, code and official documentation. It records what it decided, where the answer came from and how to undo the change.
+
+**It tracks unfinished work.** It keeps a list of everything you asked for and goes on while a line is open. When every line is closed, it gets your own words back and compares before it may finish.
+
+**You control consequential actions.** A release, a merge into the main branch, a deletion, a message, money, permissions: these wait for the morning with its suggestion beside them, unless you allowed them when you left.
+
+**It saves a handoff before the app shortens a chat.** Carry On saves your requests, recent agent updates, the task list if there is one, and the current Git state. It then asks the agent for a fuller account. If the agent runs out of room, the automatic note is already there. Agent updates are reports to verify.
 
 ## How it works
 
@@ -20,22 +40,13 @@ A hook in both apps, no network and no model of its own:
 
 | When | What happens |
 |---|---|
-| after a tool call | Is the chat 93% full? Then the agent writes the handoff now. In a smaller chat it needs more room before the app compacts: at 71% of 200,000 tokens in Claude Code, at 85% in Codex. |
+| after a tool call | Carry On saves a note at 93% or earlier when it estimates the app will shorten the chat sooner. This requires a chat record with a token count. |
+| just before compaction | It checks again, even when the count arrived too late. It updates its automatic note and keeps a handoff the agent wrote. |
 | after a compaction | The agent gets the handoff, the list, your words and `git status`. |
 | it wants to stop | During a run: not while the list has open lines. It may wait for a background job, whose result wakes it up. If it wants to stop four times in a row without having done anything, or twelve times without a change in the list, it may, instead of going round in circles. |
 | it wants to ask | During a run: it is sent to the sources instead. |
 
-The list and the handoff are in `.carry-on/` in your project, which git does not see.
-
-## Install
-
-```bash
-git clone https://github.com/Behzadfarooq/carry-on ~/.claude/skills/carry-on
-mkdir -p ~/.agents/skills && ln -s ~/.claude/skills/carry-on ~/.agents/skills/   # also use it from Codex
-python3 -I ~/.claude/skills/carry-on/carry_on.py on
-```
-
-`on` adds one hook to `~/.claude/settings.json` and `~/.codex/hooks.json` and leaves everything else in them alone; `off` takes it out. Codex asks you to review a new hook before it runs it. It needs Python 3.9 or newer on macOS or Linux, and nothing else. Tests: `python3 -m unittest` in this folder.
+The list and handoff live in the project's Git-ignored `.carry-on/` folder. The automatic note can only include messages the app has written to its record. When the final tool call is missing it waits up to one second for it. The next chat gets an excerpt and the file path if the note is long.
 
 ## What can still stop a night
 
@@ -44,4 +55,26 @@ python3 -I ~/.claude/skills/carry-on/carry_on.py on
 - **A usage limit.** Claude Code goes on by itself after the 5-hour limit if "Continue automatically at usage limit" is on.
 - **Signing out, or an app that is closed.**
 
-It uses your plan all night. Give it work that is worth that, in a project where a mistake can be undone.
+Give it work you can review and undo.
+
+<details>
+<summary>Prefer to install inside Claude Code?</summary>
+
+In Claude Code 2.1.337 or later, type `/plugin install` and paste `Behzadfarooq/carry-on` after a space. [Claude Code installation guide](https://code.claude.com/docs/en/plugins/install#install-from-a-git-address).
+
+</details>
+
+## Remove
+
+In Claude Code, enter `/plugin uninstall carry-on@carry-on`. For Codex, run `codex plugin remove carry-on@carry-on` in Terminal. Start a new chat after removing the plugin. Your local notes remain on your computer.
+
+<details>
+<summary>Already installed with git clone?</summary>
+
+If you used the old three-command setup, you can keep it. To switch to the plugin, first run `python3 -I carry_on.py off` from your original checkout. That turns off the old integration in both apps. Install the plugin in each app you want. Do not run the old `on` command alongside the plugin.
+
+</details>
+
+## Development
+
+Run `python3 -B -m unittest` from the repository root.

@@ -1,0 +1,13 @@
+{
+  "name": "carry-on",
+  "description": "Keep working through a task list and recover your work when a chat is shortened.",
+  "skills": "./skills/",
+  "hooks": {
+    "hooks": {
+      "SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/skills/carry-on/carry_on.py\" hook", "timeout": 60}]}],
+      "PostToolUse": [{"hooks": [{"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/skills/carry-on/carry_on.py\" hook", "timeout": 60}]}],
+      "PreCompact": [{"hooks": [{"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/skills/carry-on/carry_on.py\" hook", "timeout": 60}]}],
+      "Stop": [{"hooks": [{"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/skills/carry-on/carry_on.py\" hook", "timeout": 60}]}]
+    }
+  }
+}

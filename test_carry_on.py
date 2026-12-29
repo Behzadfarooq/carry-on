@@ -1,5 +1,6 @@
 """What carry_on.py tells an agent, and when. Run: python3 -m unittest (in this folder)."""
-import json, os, re, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, threading, unittest
+from pathlib import Path
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "carry_on.py")
 START = "python3 -I '%s' start" % SCRIPT
@@ -188,6 +189,74 @@ class CarryOn(unittest.TestCase):
         self.says(answer(960000))
         self.assertEqual(self.step(**big), "")
 
+    def test_late_handoff_survives_without_another_agent_response(self):
+        for app in ("Claude Code", "Codex"):
+            with self.subTest(app=app):
+                self.write("chat.jsonl", "")
+                def message(kind, text):
+                    if app == "Codex":
+                        return codex("item_completed", item={"type": kind, "id": text, "content": [{"type": "text", "text": text}]})
+                    if kind == "UserMessage":
+                        return said(text, text)
+                    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+                def usage(n):
+                    return answer(n) if app == "Claude Code" else codex("token_count", info={"last_token_usage": {"total_tokens": n}, "model_context_window": 1000000})
+                self.says(message("UserMessage", "Repair the cart. Keep it local."),
+                          message("AgentMessage", "Cart fixed. Tax tests still failing."), usage(960000))
+                first = self.step(chat=app)
+                self.assertIn("96% full", first)
+                path = re.search(r"to:\n(.*)", first)[1]
+                with open(path) as f:
+                    note = f.read()
+                self.assertIn("Keep it local.", note)
+                self.assertIn("Tax tests still failing.", note)
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+                self.says(usage(970000))
+                self.assertIn(path, self.step(chat=app))
+                facts = self.event("SessionStart", chat=app, source="compact")
+                self.assertIn("Tax tests still failing.", facts)
+                self.assertNotIn("The handoff you wrote before", facts)
+                self.assertNotIn("Tax tests still failing.", self.event("SessionStart", chat=app, source="compact"))
+
+    def test_precompact_saves_even_if_the_count_arrives_after_the_last_tool(self):
+        self.says(said("keep local", "1"), answer(40000))
+        self.assertEqual(self.step(), "")
+        self.says(codex("item_completed", item={"type": "AgentMessage", "content": [{"text": "Part two remains."}]}),
+                  codex("token_count", info={"last_token_usage": {"total_tokens": 248064}, "model_context_window": 258400}))
+        self.assertEqual(self.event("PreCompact", trigger="auto"), "")
+        self.assertIn("Part two remains.", self.event("SessionStart", source="compact"))
+        self.says(answer(960000))
+        path = re.search(r"to:\n(.*)", self.step())[1]
+        self.write(path, "CHECKED richer agent handoff")
+        self.assertEqual(self.event("PreCompact", trigger="manual"), "")
+        result = self.event("SessionStart", source="compact")
+        self.assertIn("CHECKED richer agent handoff", result)
+        self.assertNotIn("# Automatic handoff", result)
+
+    def test_precompact_includes_a_buffered_tool_turn(self):
+        self.says(said("Keep the shop open", "a"), answer(50000))
+        self.step(tool_use_id="late-read")
+        writer = threading.Timer(0.1, self.says, args=({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Stock count pending"}, {"type": "tool_use", "id": "late-read", "name": "Read"}]}},))
+        writer.start()
+        try:
+            self.event("PreCompact", trigger="auto")
+            handoff, = Path(self.home, "shop", ".carry-on").glob("*/handoff.md")
+            self.assertIn("Stock count pending", handoff.read_text())
+        finally:
+            writer.join()
+
+    def test_automatic_messages_are_not_user_instructions(self):
+        self.says(said("Keep this", "1"), said("Host generated follow-up", "2", turnOrigin="host_synthetic"),
+                  said("The context window filled up while you were working, so the conversation was compacted. Please continue from where you left off.", "3"),
+                  codex("item_completed", item={"type": "UserMessage", "id": "4", "content": [{"text": "This is an app-generated request for a suggested next user message. The user did not write this message."}]}),
+                  codex("task_started", turn_id="t", turn_attribution={"turn_trigger": "automation_heartbeat_scheduled"}),
+                  codex("item_completed", turn_id="t", item={"type": "UserMessage", "id": "5", "content": [{"text": "Scheduled turn"}]}))
+        facts = self.event("SessionStart", source="compact")
+        self.assertIn("Keep this", facts)
+        for text in ("Host generated", "context window filled", "app-generated request", "Scheduled turn"):
+            self.assertNotIn(text, facts)
+
     def test_a_huge_result_does_not_hide_how_full_it_is(self):
         self.says(answer(934567), {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x" * 3_000_000}]}})
         self.assertIn("96% full", self.step(context_window={"context_window_size": 1000000}))
@@ -298,14 +367,32 @@ class CarryOn(unittest.TestCase):
         os.symlink("/", os.path.join(self.home, "other/.carry-on"))
         self.assertIn(self.home + "/.carry-on/chats/", self.begin(chat="c9", cwd=os.path.join(self.home, "other")))
 
+    def test_both_plugins_recognize_start_only_from_their_own_copy(self):
+        root = Path(SCRIPT).parent
+        claude = json.loads((root / ".claude-plugin/marketplace.json").read_text())["plugins"][0]
+        codex = json.loads((root / "plugin/.codex-plugin/plugin.json").read_text())
+        self.assertEqual(claude["name"], codex["name"])
+        self.assertTrue((root / claude["source"] / codex["skills"] / codex["name"] / "SKILL.md").is_file())
+        for app, hooks in (("CLAUDE_PLUGIN_ROOT", claude["hooks"]), ("PLUGIN_ROOT", codex["hooks"]["hooks"])):
+            installed = Path(self.home, "Plugin cache", app)
+            shutil.copytree(root / claude["source"], installed)
+            script = installed / codex["skills"] / codex["name"] / "carry_on.py"
+            group, = hooks["PostToolUse"]
+            hook, = group["hooks"]
+            for command, starts in ((START, False), (f'python3 -I "{script}" start', True)):
+                event = dict(hook_event_name="PostToolUse", session_id=app, cwd=self.home + "/shop", tool_input={"command": command})
+                result = subprocess.run(["sh", "-c", hook["command"]], check=True, text=True, input=json.dumps(event), capture_output=True,
+                                        env={"HOME": self.home, app: str(installed), "PATH": self.home + "/bin:" + os.environ["PATH"]})
+                self.assertEqual("The run has begun" in result.stdout, starts)
+
     def test_on_and_off_leave_the_rest_of_the_settings(self):
         other = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 -I /elsewhere/carry_on.py hook"}]}]}}
         self.write(".claude/settings.json", json.dumps(other))
         self.run_script("on"), self.run_script("on")
         with open(os.path.join(self.home, ".claude/settings.json")) as f, open(os.path.join(self.home, ".codex/hooks.json")) as g:
             claude, theirs = json.load(f)["hooks"], json.load(g)["hooks"]
-        self.assertEqual({e: [x.get("matcher") for x in v] for e, v in claude.items()}, {"Stop": [None, None], "SessionStart": ["compact"], "PreToolUse": ["AskUserQuestion"], "PostToolUse": [None]})
-        self.assertEqual(sorted(theirs), ["PostToolUse", "SessionStart", "Stop"])
+        self.assertEqual({e: [x.get("matcher") for x in v] for e, v in claude.items()}, {"Stop": [None, None], "SessionStart": ["compact"], "PreToolUse": ["AskUserQuestion"], "PostToolUse": [None], "PreCompact": [None]})
+        self.assertEqual(sorted(theirs), ["PostToolUse", "PreCompact", "SessionStart", "Stop"])
         self.assertIn("not switched on", self.run_script("start").stdout)
         self.run_script("off")
         with open(os.path.join(self.home, ".claude/settings.json")) as f, open(os.path.join(self.home, ".codex/hooks.json")) as g:
